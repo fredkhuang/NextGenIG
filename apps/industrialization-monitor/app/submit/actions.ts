@@ -1,9 +1,12 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { checkBotId } from "botid/server";
 import { headers } from "next/headers";
+import type { JSONValue } from "postgres";
 import { z } from "zod";
-import { hashIp, proposalsFor, rateLimited, RATE_LIMIT_PER_HOUR, serviceClient } from "@/lib/submit";
+import { hashIp, proposalsFor, rateLimited, RATE_LIMIT_PER_HOUR } from "@/lib/submit";
+import { submitDb } from "@/lib/submit-db";
 
 export type SubmitState = { status: "idle" | "sent" | "error"; message?: string };
 
@@ -57,31 +60,40 @@ export async function submitEntry(_prev: SubmitState, form: FormData): Promise<S
   if (s.kind === "new_site" && !s.city && !s.address) return { status: "error", message: "Give at least a city for the site." };
   if (s.kind === "correction" && !s.site_id) return { status: "error", message: "Open the correction form from a site on the map." };
 
-  let db;
+  let sql;
   try {
-    db = serviceClient();
+    sql = submitDb();
   } catch {
     return { status: "error", message: "Submissions are temporarily unavailable." };
   }
   const ipHash = hashIp(ip);
-  if (await rateLimited(db, ipHash)) {
+  if (await rateLimited(sql, ipHash)) {
     return { status: "error", message: `You've reached the limit of ${RATE_LIMIT_PER_HOUR} submissions an hour. Please try again later.` };
   }
 
+  // The insert-only login can't read rows back, so ids are generated here.
   const { submitter_name, submitter_email, ...payload } = s;
-  const { data: submission, error } = await db.from("submissions").insert({
-    kind: s.kind, site_id: s.site_id, payload, submitter_name, submitter_email, source_url: s.source_url, submitter_ip_hash: ipHash,
-  }).select("id").single();
-  if (error || !submission) return { status: "error", message: "Something went wrong saving your submission. Please try again." };
+  const submissionId = randomUUID();
+  try {
+    await sql`insert into public.submissions ${sql({
+      id: submissionId, kind: s.kind, site_id: s.site_id, payload: sql.json(payload as JSONValue), submitter_name, submitter_email,
+      source_url: s.source_url, submitter_ip_hash: ipHash,
+    })}`;
+  } catch (e) {
+    console.error("submission insert failed", e);
+    return { status: "error", message: "Something went wrong saving your submission. Please try again." };
+  }
 
   try {
-    const proposals = await proposalsFor(db, payload);
-    await db.from("proposed_changes").insert(proposals.map((p) => ({
-      ...p, source: "submission", submission_id: submission.id, evidence_url: s.source_url, status: "pending",
-    })));
+    const proposals = await proposalsFor(sql, payload);
+    if (proposals.length) {
+      await sql`insert into public.proposed_changes ${sql(proposals.map((p) => ({
+        ...p, changes: sql.json(p.changes as unknown as JSONValue), source: "submission", submission_id: submissionId, evidence_url: s.source_url, status: "pending",
+      })))}`;
+    }
   } catch (e) {
     // The submission is saved either way; an admin can still see it in the submissions table.
-    console.error("submission proposals failed", submission.id, e);
+    console.error("submission proposals failed", submissionId, e);
   }
   return { status: "sent", message: "Thank you! Your submission is in the review queue. We check every entry against its source before it appears on the map." };
 }

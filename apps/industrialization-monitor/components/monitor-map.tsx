@@ -4,6 +4,7 @@ import * as maplibregl from "maplibre-gl";
 import type { ExpressionSpecification, GeoJSONSource } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { CorrectionDialog } from "@/components/correction-dialog";
 import type { ColorGroup, MapSite, Milestone } from "@/lib/public-data";
 
 const STYLES = { light: "https://tiles.openfreemap.org/styles/positron", dark: "https://tiles.openfreemap.org/styles/dark" };
@@ -17,6 +18,8 @@ const STATUS_LABEL: Record<string, string> = {
   development: "Development", construction: "Construction", commissioning: "Commissioning", production: "Production",
   active: "Active", delayed: "Delayed", inactive: "Inactive", canceled: "Canceled",
 };
+const GROUPS = Object.keys(GROUP_VAR) as ColorGroup[];
+const SITE_LAYERS = ["sites", "sites-unknown"];
 const NORTH_AMERICA: [[number, number], [number, number]] = [[-127, 22], [-64, 52]];
 
 type Filters = { industries: Set<string> | null; status: string; mfg: string; siteType: string; strategy: string };
@@ -43,8 +46,20 @@ function prefersDark() {
   return window.matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
-function popupHtml(s: MapSite, embed: boolean) {
-  const target = embed ? ' target="_blank" rel="noopener"' : "";
+/** Square marker for sites without a known size: group color with a surface-colored ring (2x pixel ratio). */
+function squareImage(fill: string, ring: string) {
+  const px = 20;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = px;
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = ring;
+  ctx.fillRect(0, 0, px, px);
+  ctx.fillStyle = fill;
+  ctx.fillRect(3, 3, px - 6, px - 6);
+  return ctx.getImageData(0, 0, px, px);
+}
+
+function popupHtml(s: MapSite) {
   const rows = [
     ["Status", s.status ? STATUS_LABEL[s.status] ?? s.status : null],
     ["Type", [s.mfg_type, s.site_type].filter(Boolean).join(" · ") || null],
@@ -61,7 +76,7 @@ function popupHtml(s: MapSite, embed: boolean) {
     <p class="ngig-popup-title">${esc(s.company)}${s.first_of_kind ? ' <span class="ngig-foak">First of a kind</span>' : ""}</p>
     <p class="ngig-popup-sub">${esc(place(s))} · ${esc(s.industry)}${s.sub_industry && s.sub_industry !== s.industry ? ` / ${esc(s.sub_industry)}` : ""}</p>
     <dl>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
-    <p class="ngig-popup-links">${s.source_url ? `<a href="${esc(s.source_url)}" target="_blank" rel="noopener">Announcement</a> · ` : ""}<a href="/submit?site=${esc(s.id)}"${target}>Suggest a correction</a></p>
+    <p class="ngig-popup-links">${s.source_url ? `<a href="${esc(s.source_url)}" target="_blank" rel="noopener">Announcement</a> · ` : ""}<button type="button" class="ngig-correct" data-site="${esc(s.id)}">Suggest a correction</button></p>
   </div>`;
 }
 
@@ -70,6 +85,7 @@ export function MonitorMap({ sites, embed = false }: { sites: MapSite[]; embed?:
   const mapRef = useRef<maplibregl.Map | null>(null);
   const [filters, setFilters] = useState<Filters>({ industries: null, status: ALL, mfg: ALL, siteType: ALL, strategy: ALL });
   const [colors, setColors] = useState<Record<ColorGroup, string> | null>(null);
+  const [correcting, setCorrecting] = useState<MapSite | null>(null);
 
   const industries = useMemo(() => {
     const counts = new Map<string, { count: number; group: ColorGroup }>();
@@ -137,15 +153,15 @@ export function MonitorMap({ sites, embed = false }: { sites: MapSite[]; embed?:
         "Energy", t.groups.Energy,
         "Batteries", t.groups.Batteries,
         t.groups["Other industries"]];
-      // Bubble area tracks facility size; unknown size is a small fixed dot. Zoom must be the
-      // top-level interpolation input, so the size expression is scaled at each zoom stop.
-      const size = (k: number): ExpressionSpecification => ["*", k,
-        ["case", ["==", ["get", "sqft"], null], 4, ["interpolate", ["linear"], ["sqrt", ["get", "sqft"]], 0, 5, 2000, 26]]];
+      // Bubble area tracks facility size. Zoom must be the top-level interpolation input, so the
+      // size expression is scaled at each zoom stop.
+      const size = (k: number): ExpressionSpecification => ["*", k, ["interpolate", ["linear"], ["sqrt", ["get", "sqft"]], 0, 5, 2000, 26]];
       const radius: ExpressionSpecification = ["interpolate", ["linear"], ["zoom"], 3, size(0.85), 8, size(1.6)];
       map.addLayer({
         id: "sites",
         type: "circle",
         source: "sites",
+        filter: ["!=", ["get", "sqft"], null],
         paint: {
           "circle-color": color,
           "circle-radius": radius,
@@ -154,11 +170,31 @@ export function MonitorMap({ sites, embed = false }: { sites: MapSite[]; embed?:
           "circle-stroke-width": ["case", ["boolean", ["feature-state", "hover"], false], 2.5, 1.5],
         },
       });
+      // Unknown size: a small fixed square in the group color.
+      GROUPS.forEach((g, i) => {
+        const name = `ngig-square-${i}`;
+        if (map.hasImage(name)) map.removeImage(name);
+        map.addImage(name, squareImage(t.groups[g], t.surface), { pixelRatio: 2 });
+      });
+      map.addLayer({
+        id: "sites-unknown",
+        type: "symbol",
+        source: "sites",
+        filter: ["==", ["get", "sqft"], null],
+        layout: {
+          // match each group to its square; the last group ("Other industries") is the fallback
+          "icon-image": ["match", ["get", "color_group"], ...GROUPS.slice(0, -1).flatMap((g, i) => [g, `ngig-square-${i}`]), `ngig-square-${GROUPS.length - 1}`] as unknown as ExpressionSpecification,
+          "icon-size": ["interpolate", ["linear"], ["zoom"], 3, 0.75, 8, 1.3],
+          "icon-allow-overlap": true,
+          "icon-ignore-placement": true,
+        },
+        paint: { "icon-opacity": 0.85 },
+      });
     };
     map.on("style.load", addLayers);
 
     let hovered: string | number | undefined;
-    map.on("mousemove", "sites", (e) => {
+    map.on("mousemove", SITE_LAYERS, (e) => {
       const f = e.features?.[0];
       if (!f) return;
       map.getCanvas().style.cursor = "pointer";
@@ -168,20 +204,28 @@ export function MonitorMap({ sites, embed = false }: { sites: MapSite[]; embed?:
       hover.setLngLat((f.geometry as { coordinates: [number, number] }).coordinates)
         .setHTML(`<strong>${esc(f.properties.company)}</strong><br>${esc(f.properties.place)}`).addTo(map);
     });
-    map.on("mouseleave", "sites", () => {
+    map.on("mouseleave", SITE_LAYERS, () => {
       map.getCanvas().style.cursor = "";
       if (hovered !== undefined) map.setFeatureState({ source: "sites", id: hovered }, { hover: false });
       hovered = undefined;
       hover.remove();
     });
-    map.on("click", "sites", (e) => {
+    map.on("click", SITE_LAYERS, (e) => {
       const id = e.features?.[0]?.properties.id;
       const site = latest.current.sites.find((s) => s.id === id);
       if (!site) return;
       hover.remove();
       new maplibregl.Popup({ offset: 12, maxWidth: "320px", className: "ngig-popup-wrap" })
-        .setLngLat([site.lng, site.lat]).setHTML(popupHtml(site, latest.current.embed)).addTo(map);
+        .setLngLat([site.lng, site.lat]).setHTML(popupHtml(site)).addTo(map);
     });
+
+    // "Suggest a correction" in a popup opens the correction dialog over the map.
+    const onCorrect = (e: MouseEvent) => {
+      const button = (e.target as HTMLElement).closest<HTMLElement>(".ngig-correct");
+      const site = button && latest.current.sites.find((s) => s.id === button.dataset.site);
+      if (site) setCorrecting(site);
+    };
+    map.getContainer().addEventListener("click", onCorrect);
 
     // Follow the OS / page theme
     const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -197,6 +241,7 @@ export function MonitorMap({ sites, embed = false }: { sites: MapSite[]; embed?:
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
     return () => {
+      map.getContainer().removeEventListener("click", onCorrect);
       media.removeEventListener("change", onTheme);
       observer.disconnect();
       map.remove();
@@ -245,7 +290,10 @@ export function MonitorMap({ sites, embed = false }: { sites: MapSite[]; embed?:
               );
             })}
           </ul>
-          <p className="mt-2 hidden text-xs text-muted md:block">Bubble size shows facility square footage; small dots mean size not yet known.</p>
+          <p className="mt-2 hidden items-start gap-1.5 text-xs text-muted md:flex">
+            <span aria-hidden className="mt-0.5 inline-block size-2.5 shrink-0 bg-muted" />
+            Bubble size shows facility square footage; small squares mean the size isn&apos;t known yet.
+          </p>
         </section>
       </aside>
 
@@ -267,7 +315,8 @@ export function MonitorMap({ sites, embed = false }: { sites: MapSite[]; embed?:
           )}
         </div>
         <div className="relative min-h-0 flex-1">
-          {/* MapLibre sets position: relative on its container, so size it from an absolute wrapper */}
+          {correcting && <CorrectionDialog site={correcting} onClose={() => setCorrecting(null)} />}
+        {/* MapLibre sets position: relative on its container, so size it from an absolute wrapper */}
           <div className="absolute inset-0">
             <div ref={container} className="h-full w-full" aria-label="Map of startup factory and pilot sites" role="region" />
           </div>

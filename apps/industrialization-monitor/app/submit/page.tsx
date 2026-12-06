@@ -7,7 +7,7 @@ import { SubmitForm } from "./submit-form";
 
 export const metadata: Metadata = { title: "Submit a site | Startup Industrialization Monitor" };
 
-export default function SubmitPage({ searchParams }: PageProps<"/submit">) {
+export default function SubmitPage() {
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-8 sm:px-8">
       <Link href="/" className="self-start">
@@ -17,22 +17,20 @@ export default function SubmitPage({ searchParams }: PageProps<"/submit">) {
       <div className="flex flex-col gap-2">
         <h1 className="text-3xl text-primary">Help us track startup industrialization</h1>
         <p className="text-muted">
-          Know of a startup factory, pilot or demo site we&apos;re missing, or something we got wrong? Send it with a link to a public source.
+          Know of a startup factory, pilot or demo site we&apos;re missing, or news about one we track? Send it with a link to a public source.
           Every submission is reviewed before it appears on the <Link href="/" className="text-primary underline">map</Link>.
+          To correct a site, click it on the map and choose &quot;Suggest a correction&quot;.
         </p>
       </div>
       <Suspense fallback={<p className="text-muted">Loading form…</p>}>
-        <Form searchParams={searchParams} />
+        <Form />
       </Suspense>
     </main>
   );
 }
 
-async function Form({ searchParams }: { searchParams: PageProps<"/submit">["searchParams"] }) {
-  const { site: siteId } = await searchParams;
+async function Form() {
   const sites = await getMapSites();
-  const s = typeof siteId === "string" ? sites.find((x) => x.id === siteId) : undefined;
   const industries = [...new Set(sites.map((x) => x.industry).filter((i): i is string => !!i))].sort();
-  const site = s ? { id: s.id, company: s.company, place: [s.city, s.state].filter(Boolean).join(", "), status: s.status } : null;
-  return <SubmitForm site={site} industries={industries} />;
+  return <SubmitForm industries={industries} />;
 }

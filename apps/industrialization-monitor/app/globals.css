@@ -21,3 +21,4 @@
 .ngig-popup-links { margin-top: 8px; }
 .ngig-popup a { color: var(--color-primary); text-decoration: underline; }
 .ngig-foak { font-family: var(--font-body); font-size: 11px; font-weight: 600; background: var(--color-surface-warm); color: var(--color-text); padding: 1px 6px; border-radius: var(--radius-sm); }
+.ngig-popup .ngig-correct { color: var(--color-primary); text-decoration: underline; font: inherit; background: none; border: 0; padding: 0; cursor: pointer; }

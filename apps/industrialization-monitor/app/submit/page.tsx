@@ -10,10 +10,15 @@ export const metadata: Metadata = { title: "Submit a site | Startup Industrializ
 export default function SubmitPage() {
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-8 sm:px-8">
-      <Link href="/" className="self-start">
-        <img src="/horizontal-small-color.svg" alt="NextGen Industry" className="h-8 w-auto dark:hidden" />
-        <img src="/horizontal-small-white.svg" alt="NextGen Industry" className="hidden h-8 w-auto dark:block" />
-      </Link>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Link href="/">
+          <img src="/horizontal-small-color.svg" alt="NextGen Industry: back to the map" className="h-8 w-auto dark:hidden" />
+          <img src="/horizontal-small-white.svg" alt="NextGen Industry: back to the map" className="hidden h-8 w-auto dark:block" />
+        </Link>
+        <Link href="/" className="rounded-md border border-primary px-3 py-1.5 text-sm font-semibold text-primary hover:bg-bg-subtle">
+          ← Back to the map
+        </Link>
+      </div>
       <div className="flex flex-col gap-2">
         <h1 className="text-3xl text-primary">Help us track startup industrialization</h1>
         <p className="text-muted">

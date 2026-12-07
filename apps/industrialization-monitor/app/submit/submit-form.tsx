@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState, useState } from "react";
 import { type SubmitState, submitEntry } from "./actions";
 
@@ -14,7 +15,17 @@ export function SubmitForm({ industries }: { industries: string[] }) {
   const [state, action, pending] = useActionState<SubmitState, FormData>(submitEntry, { status: "idle" });
 
   if (state.status === "sent") {
-    return <p role="status" className="rounded-lg bg-support-subtle p-6">{state.message}</p>;
+    return (
+      <div className="flex flex-col gap-4">
+        <p role="status" className="rounded-lg bg-support-subtle p-6">{state.message}</p>
+        <div className="flex flex-wrap gap-3">
+          <Link href="/" className="rounded-md bg-primary px-4 py-2 font-semibold text-on-primary">Back to the map</Link>
+          <button type="button" onClick={() => window.location.reload()} className="rounded-md border border-primary px-4 py-2 font-semibold text-primary">
+            Submit another
+          </button>
+        </div>
+      </div>
+    );
   }
 
   const kinds: [Kind, string, string][] = [
